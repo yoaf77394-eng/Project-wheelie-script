@@ -272,6 +272,7 @@ end
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
 local autoSell, route, selling, recording = false, nil, false, false
+local sellNote = "check your route"
 local function gameCount()
 	local o = pg:FindFirstChild("Toolbox")
 	for _, name in ipairs({ "Interface", "Hotbar", "BackpackSlot", "Button", "FishCount" }) do
@@ -321,7 +322,7 @@ local function pressSell()
 		end
 	end
 	local function sold()
-		local untilTime = os.clock() + 2
+		local untilTime = os.clock() + 1.5
 		while os.clock() < untilTime do
 			local now = gameCount()
 			if now and now < before then return true end
@@ -334,22 +335,67 @@ local function pressSell()
 		task.wait(0.05)
 		VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
 	end
-	local screen = workspace.CurrentCamera.ViewportSize
-	-- double tap Sell All
-	local at = o.AbsolutePosition + o.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
-	if at.Y < screen.Y then
-		tap(at.X, at.Y)
-		task.wait(0.3)
-		tap(at.X, at.Y)
+	local function touch(x, y)
+		VIM:SendTouchEvent(3, 0, x, y)
+		task.wait(0.05)
+		VIM:SendTouchEvent(3, 2, x, y)
 	end
-	local done = sold()
-	if not done and firesignal then
-		for _ = 1, 2 do
-			pcall(firesignal, o.Activated)
-			pcall(firesignal, o.MouseButton1Click)
-			task.wait(0.3)
+	local screen = workspace.CurrentCamera.ViewportSize
+	local gs = game:GetService("GuiService")
+	local inset = gs:GetGuiInset()
+	-- wait until the button has finished sliding onto the screen
+	local at, last, open = nil, nil, false
+	local untilTime = os.clock() + 7
+	while not open and os.clock() < untilTime do
+		task.wait(0.25)
+		at = o.AbsolutePosition + o.AbsoluteSize / 2
+		open = shown(o) and at.Y + inset.Y < screen.Y and last ~= nil and (at - last).Magnitude < 1
+		last = at
+	end
+	-- count the presses that really reach the button
+	local hits = 0
+	local watch = o.Activated:Connect(function() hits = hits + 1 end)
+	local ways = {
+		function()
+			firesignal(o.MouseButton1Down)
+			firesignal(o.MouseButton1Up)
+			firesignal(o.Activated)
+		end,
+		function()
+			for _, c in ipairs(getconnections(o.Activated)) do c:Fire() end
+		end,
+	}
+	if open then
+		table.insert(ways, function() tap(at.X + inset.X, at.Y + inset.Y) end)
+		table.insert(ways, function() touch(at.X + inset.X, at.Y + inset.Y) end)
+		table.insert(ways, function() tap(at.X, at.Y) end)
+		table.insert(ways, function() touch(at.X, at.Y) end)
+	end
+	gui.Enabled = false -- so our menu cannot catch the taps
+	local done = false
+	for n, press in ipairs(ways) do
+		-- Sell All needs two presses; a third covers one that was missed
+		for _ = 1, 3 do
+			local ok, err = pcall(press)
+			if not ok then
+				warn("DKs sell: " .. tostring(err))
+				break
+			end
+			task.wait(0.7)
+			local now = gameCount()
+			if now and now < before then break end
 		end
-		done = sold()
+		if sold() then
+			done = true
+			print("DKs sell: method " .. n .. " worked")
+			break
+		end
+		task.wait(1)
+	end
+	watch:Disconnect()
+	gui.Enabled = true
+	if not done then
+		sellNote = (open and "" or "screen not seen, ") .. hits .. " presses reached Sell All"
 	end
 	-- tap the far left to leave the sell screen (our menu is hidden so it isn't hit)
 	gui.Enabled = false
@@ -417,7 +463,19 @@ local function sellAll()
 			if not arrived then return false end
 			task.wait(0.5)
 		end
-		return pressSell()
+		for attempt = 1, 3 do
+			if pressSell() then return true end
+			if run ~= id or attempt == 3 then break end
+			-- step back and walk in again to reopen the seller
+			if route then
+				local first, out, again = math.max(1, reached - 4), {}, {}
+				for n = reached - 1, first, -1 do table.insert(out, route[n]) end
+				for n = first + 1, reached do table.insert(again, route[n]) end
+				if follow(out, id) then follow(again, id) end
+			end
+			task.wait(1.5)
+		end
+		return false
 	end)
 	if route and run == id then
 		-- retrace only the steps we actually took
@@ -539,7 +597,7 @@ local function start(auto)
 				sync()
 			end
 			if filled >= limit then
-				return stop(autoSell and "Could not sell: check your route" or "Backpack full: " .. filled .. "/" .. limit)
+				return stop(autoSell and "Could not sell: " .. sellNote or "Backpack full: " .. filled .. "/" .. limit)
 			end
 			local ok, err = pcall(cycle)
 			if not ok then
@@ -634,7 +692,9 @@ local toggleSell = button(bag, sellText(), 8, 188, 158, function(b)
 end, autoSell and 0x30D158 or nil)
 button(bag, "Sell now", 174, 188, 158, function(b)
 	b.Text = "Selling..."
-	b.Text = sellAll() and "Sold" or "Could not sell"
+	local ok = sellAll()
+	b.Text = ok and "Sold" or "Could not sell"
+	if not ok then say(sellNote) end
 	task.wait(2)
 	b.Text = "Sell now"
 end)
