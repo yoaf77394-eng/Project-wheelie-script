@@ -31,7 +31,7 @@ local gui = Instance.new("ScreenGui")
 gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "DKsFishing", false, 999
 gui.Parent = (gethui and gethui()) or pg
 local frame = Instance.new("Frame", gui)
-frame.Size, frame.Position = UDim2.fromOffset(340, 336), UDim2.fromOffset(8, 40)
+frame.Size, frame.Position = UDim2.fromOffset(340, 366), UDim2.fromOffset(8, 4)
 frame.BackgroundColor3, frame.Active = hex(0x1C1C1E), true
 frame.BorderSizePixel, frame.ClipsDescendants = 0, true
 local TS = game:GetService("TweenService")
@@ -46,7 +46,7 @@ local stroke = Instance.new("UIStroke", frame)
 stroke.Color, stroke.Transparency = hex(0x545458), 0.4
 pcall(function() frame.Draggable = true end)
 local uiScale = Instance.new("UIScale", frame)
-local base = math.min(1, workspace.CurrentCamera.ViewportSize.Y / 420)
+local base = math.min(1, (workspace.CurrentCamera.ViewportSize.Y - 70) / 366)
 uiScale.Scale = base * 0.85
 tween(uiScale, { Scale = base }, 0.45)
 
@@ -57,10 +57,12 @@ local function page(name)
 	pages[name] = p
 	return p
 end
+local current = "main"
 local function show(name)
+	current = name
 	for n, p in pairs(pages) do p.Visible = n == name end
-	pages[name].Position = UDim2.fromOffset(45, 0)
-	tween(pages[name], { Position = UDim2.fromOffset(0, 0) }, 0.4)
+	pages[name].Position = UDim2.fromOffset(45, 30)
+	tween(pages[name], { Position = UDim2.fromOffset(0, 30) }, 0.4)
 end
 local function make(class, parent, text, x, y, w, h, colour)
 	local o = Instance.new(class, parent)
@@ -92,7 +94,7 @@ local function button(parent, text, x, y, w, fn, bg)
 end
 
 local main, settings, filters, alerts = page("main"), page("settings"), page("filters"), page("alerts")
-label(main, "DKs Project Wheelie Fishing Macro\nUltra Bee 3.0", 8, 8, 324, 42, 0xFFFFFF)
+label(main, "Fishing Script Project Wheelie\nBy Lumpk8", 8, 8, 324, 42, 0xFFFFFF)
 local status = label(main, "Ready to fish", 8, 56, 324, 24)
 local counts = label(main, "", 8, 82, 324, 20, 0x98989F)
 local filterLine = label(main, "All rarities", 8, 104, 324, 20, 0xFFFFFF)
@@ -269,6 +271,7 @@ end
 
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
+local autoSell, route, selling, recording = false, nil, false, false
 local function gameCount()
 	local o = pg:FindFirstChild("Toolbox")
 	for _, name in ipairs({ "Interface", "Hotbar", "BackpackSlot", "Button", "FishCount" }) do
@@ -285,12 +288,157 @@ local function sync()
 	if size and size ~= bagSize then bagSize, limit = size, size end
 end
 
+-- presses the game's Sell All; true only if the backpack count drops
+local function pressSell()
+	local before = gameCount()
+	local o = pg:FindFirstChild("FishSell")
+	for _, name in ipairs({ "Stage", "Panel", "Summary", "secondary", "TextButton" }) do
+		o = o and o:FindFirstChild(name)
+	end
+	if not o or not before then return false end
+	if before == 0 then return true end
+	-- open the seller's screen if we are standing next to them
+	local char = Players.LocalPlayer.Character
+	local me = char and char:FindFirstChild("HumanoidRootPart")
+	if me and fireproximityprompt then
+		local best, bestScore = nil, math.huge
+		for _, p in ipairs(workspace:GetDescendants()) do
+			if p:IsA("ProximityPrompt") and p.Parent then
+				local words = (p.Name .. p.ActionText .. p.ObjectText .. p.Parent.Name):lower()
+				local at = p.Parent:IsA("Attachment") and p.Parent.WorldPosition
+					or p.Parent:IsA("BasePart") and p.Parent.Position
+				local far = at and (at - me.Position).Magnitude
+				if far and far <= p.MaxActivationDistance then
+					local match = words:find("sell")
+					local score = match and far or far + 10000
+					if (match or route) and score < bestScore then best, bestScore = p, score end
+				end
+			end
+		end
+		if best then
+			pcall(fireproximityprompt, best)
+			task.wait(1.5)
+		end
+	end
+	local function sold()
+		local untilTime = os.clock() + 2
+		while os.clock() < untilTime do
+			local now = gameCount()
+			if now and now < before then return true end
+			task.wait(0.2)
+		end
+		return false
+	end
+	local function tap(x, y)
+		VIM:SendMouseButtonEvent(x, y, 0, true, game, 0)
+		task.wait(0.05)
+		VIM:SendMouseButtonEvent(x, y, 0, false, game, 0)
+	end
+	local screen = workspace.CurrentCamera.ViewportSize
+	-- double tap Sell All
+	local at = o.AbsolutePosition + o.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
+	if at.Y < screen.Y then
+		tap(at.X, at.Y)
+		task.wait(0.3)
+		tap(at.X, at.Y)
+	end
+	local done = sold()
+	if not done and firesignal then
+		for _ = 1, 2 do
+			pcall(firesignal, o.Activated)
+			pcall(firesignal, o.MouseButton1Click)
+			task.wait(0.3)
+		end
+		done = sold()
+	end
+	-- tap the far left to leave the sell screen (our menu is hidden so it isn't hit)
+	gui.Enabled = false
+	task.wait(0.1)
+	tap(screen.X * 0.02, screen.Y / 2)
+	task.wait(0.1)
+	gui.Enabled = true
+	task.wait(0.8)
+	return done
+end
+
+local function body()
+	local char = Players.LocalPlayer.Character
+	return char, char and char:FindFirstChildOfClass("Humanoid"), char and char:FindFirstChild("HumanoidRootPart")
+end
+
+-- follow the recorded steps; returns whether it arrived and how far it got
+local function follow(points, id)
+	local _, hum, root = body()
+	if not (hum and root) then return false, 0 end
+	for n, p in ipairs(points) do
+		local target = Vector3.new(p[1], p[2], p[3])
+		if p[4] == 1 then hum.Jump = true end
+		local best, since = math.huge, os.clock()
+		while true do
+			if run ~= id then
+				hum:MoveTo(root.Position)
+				return false, n - 1
+			end
+			local gap = target - root.Position
+			local flat = Vector3.new(gap.X, 0, gap.Z).Magnitude
+			if flat < 2.5 then break end
+			if flat < best - 0.5 then
+				best, since = flat, os.clock()
+			elseif os.clock() - since > 3 then
+				return false, n - 1
+			elseif os.clock() - since > 1 then
+				hum.Jump = true
+			end
+			hum:MoveTo(target)
+			task.wait()
+		end
+	end
+	return true, #points
+end
+
+-- returns: sold, and false if we could not get back
+local function sellAll()
+	local char = body()
+	local count = gameCount()
+	if selling or recording or not char or not count then return false end
+	if count == 0 then return true end
+	local home = char:GetPivot()
+	local first = route and Vector3.new(route[1][1], route[1][2], route[1][3])
+	if first and (home.Position - first).Magnitude > 25 then
+		warn("DKs sell: stand where you started recording the route")
+		return false
+	end
+	selling = true
+	local id, reached, back = run, 0, nil
+	local ok, result = pcall(function()
+		if route then
+			local arrived
+			arrived, reached = follow(route, id)
+			if not arrived then return false end
+			task.wait(0.5)
+		end
+		return pressSell()
+	end)
+	if route and run == id then
+		-- retrace only the steps we actually took
+		local steps = {}
+		for n = reached, 1, -1 do table.insert(steps, route[n]) end
+		table.insert(steps, { home.X, home.Y, home.Z })
+		back = follow(steps, id)
+		if back then char:PivotTo(CFrame.new(char:GetPivot().Position) * home.Rotation) end
+	end
+	selling = false
+	if not ok then warn("DKs sell: " .. tostring(result)) end
+	return ok and result, back
+end
+
 -- settings save themselves to the executor's folder
 local FILE, lastSaved = "DKsWheelieConfig.json", nil
 local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
-		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize })
+		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
+		place = game.PlaceId, route = route })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -300,6 +448,8 @@ pcall(function()
 	CFG.rest = math.clamp(tonumber(d.rest) or CFG.rest, 1.5, 10)
 	CFG.lead = math.clamp(tonumber(d.lead) or CFG.lead, 0, 0.22)
 	if type(d.holdRight) == "boolean" then holdRight = d.holdRight end
+	autoSell = d.autoSell == true
+	if d.place == game.PlaceId and type(d.route) == "table" and #d.route > 1 then route = d.route end
 	rodIndex = rods[d.rod] and d.rod or 1
 	for _, t in ipairs(tiers) do
 		if type(d.keep) == "table" and type(d.keep[t]) == "boolean" then keep[t] = d.keep[t] end
@@ -381,7 +531,16 @@ local function start(auto)
 		end
 		while run == id do
 			sync()
-			if filled >= limit then return stop("Backpack full: " .. filled .. "/" .. limit) end
+			if filled >= limit and autoSell then
+				say("Selling")
+				local _, back = sellAll()
+				if run ~= id then return end
+				if back == false then return stop("Could not walk back") end
+				sync()
+			end
+			if filled >= limit then
+				return stop(autoSell and "Could not sell: check your route" or "Backpack full: " .. filled .. "/" .. limit)
+			end
 			local ok, err = pcall(cycle)
 			if not ok then
 				warn("DKs loop: " .. tostring(err))
@@ -410,6 +569,31 @@ local function quit()
 	task.delay(0.2, function() gui:Destroy() end)
 end
 env.DKsFishStop = function() if alive then quit() end end
+
+-- top bar: minimise and close
+local heading = label(frame, "Auto Fishing Script V1.0", 14, 5, 170, 24)
+heading.TextXAlignment = Enum.TextXAlignment.Left
+local function dot(text, right, colour, fn)
+	local b = button(frame, text, 0, 0, 24, fn, colour)
+	b.Size, b.Position = UDim2.fromOffset(24, 24), UDim2.new(1, -right, 0, 5)
+	b.TextColor3, b.TextSize = hex(0x1C1C1E), 18
+	b:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
+	return b
+end
+local small, mini = false, nil
+local function minimise()
+	small = not small
+	mini.Text = small and "+" or "–"
+	if small then
+		pages[current].Visible = false
+		tween(frame, { Size = UDim2.fromOffset(250, 34) })
+	else
+		tween(frame, { Size = UDim2.fromOffset(340, 366) })
+		show(current)
+	end
+end
+mini = dot("–", 64, 0xFEBC2E, minimise)
+dot("×", 32, 0xFF5F57, quit)
 
 -- main tiles
 button(main, "Start", 8, 154, 104, function() start(true) end, 0x0A84FF)
@@ -442,7 +626,46 @@ local function counter(name, y, lo, get, set)
 end
 counter("Filled right now", 60, 0, function() return filled end, function(n) filled = n end)
 counter("Capacity (stop at)", 130, 1, function() return limit end, function(n) limit = n end)
-button(bag, "Use my backpack's capacity", 8, 214, 324, function() limit = bagSize or limit end)
+local function sellText() return autoSell and "Auto Sell: On" or "Auto Sell: Off" end
+local toggleSell = button(bag, sellText(), 8, 188, 158, function(b)
+	autoSell = not autoSell
+	b.Text = sellText()
+	tween(b, { BackgroundColor3 = hex(autoSell and 0x30D158 or 0x2C2C2E) })
+end, autoSell and 0x30D158 or nil)
+button(bag, "Sell now", 174, 188, 158, function(b)
+	b.Text = "Selling..."
+	b.Text = sellAll() and "Sold" or "Could not sell"
+	task.wait(2)
+	b.Text = "Sell now"
+end)
+button(bag, "Use game capacity", 8, 222, 158, function() limit = bagSize or limit end)
+button(bag, route and "Redo route" or "Record route", 174, 222, 158, function(b)
+	if recording then
+		recording = false
+		return
+	end
+	local _, hum, root = body()
+	if not (hum and root) or selling then return end
+	stop()
+	recording, b.Text = true, "Finish route"
+	task.spawn(function()
+		local points, last = {}, nil
+		local function add()
+			local p = root.Position
+			local jump = hum:GetState() == Enum.HumanoidStateType.Jumping and 1 or 0
+			table.insert(points, { p.X, p.Y, p.Z, jump })
+			last = p
+		end
+		while recording and alive and root.Parent do
+			if not last or (root.Position - last).Magnitude >= 3 then add() end
+			task.wait(0.1)
+		end
+		if root.Parent then add() end
+		recording = false
+		if #points > 2 then route = points end
+		b.Text = route and "Redo route" or "Record route"
+	end)
+end)
 button(bag, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
 table.insert(conns, RunService.Heartbeat:Connect(function()
 	sync()
@@ -539,7 +762,8 @@ show("main")
 table.insert(conns, UIS.InputBegan:Connect(function(input)
 	if UIS:GetFocusedTextBox() then return end
 	local k = input.KeyCode
-	if k == Enum.KeyCode.F6 then start(true)
+	if k == Enum.KeyCode.LeftControl or k == Enum.KeyCode.RightControl then minimise()
+	elseif k == Enum.KeyCode.F6 then start(true)
 	elseif k == Enum.KeyCode.F7 then start(false)
 	elseif k == Enum.KeyCode.F8 then stop()
 	elseif k == Enum.KeyCode.F9 then reverse()
