@@ -31,10 +31,24 @@ local gui = Instance.new("ScreenGui")
 gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "DKsFishing", false, 999
 gui.Parent = (gethui and gethui()) or pg
 local frame = Instance.new("Frame", gui)
-frame.Size, frame.Position = UDim2.fromOffset(340, 300), UDim2.fromOffset(8, 40)
-frame.BackgroundColor3, frame.Active = hex(0x10131C), true
+frame.Size, frame.Position = UDim2.fromOffset(340, 336), UDim2.fromOffset(8, 40)
+frame.BackgroundColor3, frame.Active = hex(0x1C1C1E), true
+frame.BorderSizePixel, frame.ClipsDescendants = 0, true
+local TS = game:GetService("TweenService")
+local function tween(o, props, t)
+	TS:Create(o, TweenInfo.new(t or 0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props):Play()
+end
+local function round(o, r)
+	Instance.new("UICorner", o).CornerRadius = UDim.new(0, r)
+end
+round(frame, 20)
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color, stroke.Transparency = hex(0x545458), 0.4
 pcall(function() frame.Draggable = true end)
-Instance.new("UIScale", frame).Scale = math.min(1, workspace.CurrentCamera.ViewportSize.Y / 420)
+local uiScale = Instance.new("UIScale", frame)
+local base = math.min(1, workspace.CurrentCamera.ViewportSize.Y / 420)
+uiScale.Scale = base * 0.85
+tween(uiScale, { Scale = base }, 0.45)
 
 local pages = {}
 local function page(name)
@@ -45,11 +59,15 @@ local function page(name)
 end
 local function show(name)
 	for n, p in pairs(pages) do p.Visible = n == name end
+	pages[name].Position = UDim2.fromOffset(45, 0)
+	tween(pages[name], { Position = UDim2.fromOffset(0, 0) }, 0.4)
 end
 local function make(class, parent, text, x, y, w, h, colour)
 	local o = Instance.new(class, parent)
 	o.Position, o.Size = UDim2.fromOffset(x, y), UDim2.fromOffset(w, h)
-	o.Font, o.TextSize, o.Text, o.TextWrapped = Enum.Font.GothamBold, 12, text, true
+	o.Font, o.TextSize, o.Text, o.TextWrapped = Enum.Font.GothamMedium, 13, text, true
+	o.BorderSizePixel = 0
+	if class ~= "TextLabel" then round(o, 10) end
 	o.TextColor3 = hex(colour or 0xF2F5FF)
 	return o
 end
@@ -60,19 +78,27 @@ local function label(parent, text, x, y, w, h, colour)
 end
 local function button(parent, text, x, y, w, fn, bg)
 	local b = make("TextButton", parent, text, x, y, w, 30)
-	b.BackgroundColor3 = hex(bg or 0x333A49)
+	b.BackgroundColor3, b.AutoButtonColor = hex(bg or 0x2C2C2E), false
+	local function touch(input, alpha)
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.Touch or kind == Enum.UserInputType.MouseButton1 then
+			tween(b, { BackgroundTransparency = alpha }, 0.18)
+		end
+	end
+	b.InputBegan:Connect(function(input) touch(input, 0.45) end)
+	b.InputEnded:Connect(function(input) touch(input, 0) end)
 	b.MouseButton1Click:Connect(function() fn(b) end)
 	return b
 end
 
 local main, settings, filters, alerts = page("main"), page("settings"), page("filters"), page("alerts")
-label(main, "DKs Project Wheelie Fishing Macro\nUltra Bee 3.0", 8, 8, 324, 42, 0xF5CB7E)
+label(main, "DKs Project Wheelie Fishing Macro\nUltra Bee 3.0", 8, 8, 324, 42, 0xFFFFFF)
 local status = label(main, "Ready to fish", 8, 56, 324, 24)
-local counts = label(main, "", 8, 82, 324, 20, 0xADB5C7)
-local filterLine = label(main, "All rarities", 8, 104, 324, 20, 0xF5CB7E)
-local catchLine = label(main, "No catches yet", 8, 126, 324, 20, 0xADB5C7)
-local rodLine = label(main, rods[1][1], 8, 232, 324, 20)
-label(main, "F6 Start  F7 Single  F8 Stop  F9 Reverse  F10 Quit", 8, 256, 324, 36, 0xBBC1D2)
+local counts = label(main, "", 8, 82, 324, 20, 0x98989F)
+local filterLine = label(main, "All rarities", 8, 104, 324, 20, 0xFFFFFF)
+local catchLine = label(main, "No catches yet", 8, 126, 324, 20, 0x98989F)
+local rodLine = label(main, rods[1][1], 8, 266, 324, 20)
+label(main, "F6 Start  F7 Single  F8 Stop  F9 Reverse  F10 Quit", 8, 290, 324, 36, 0x636366)
 local function say(t)
 	status.Text = t
 	counts.Text = casts .. " casts  /  " .. caught .. " caught  /  " .. misses .. " missed  /  " .. skipped .. " skipped"
@@ -241,6 +267,47 @@ local function reel(c, id)
 	press(false)
 end
 
+-- backpack: follows the game's own "6/200" counter
+local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
+local function gameCount()
+	local o = pg:FindFirstChild("Toolbox")
+	for _, name in ipairs({ "Interface", "Hotbar", "BackpackSlot", "Button", "FishCount" }) do
+		o = o and o:FindFirstChild(name)
+	end
+	if not o then return end
+	local count, size = o.Text:gsub(",", ""):match("(%d+)%s*/%s*(%d+)")
+	return tonumber(count), tonumber(size)
+end
+local function sync()
+	local n, size = gameCount()
+	if n and n ~= lastSeen then lastSeen, filled = n, n end
+	-- a typed capacity stays until the game's own number changes
+	if size and size ~= bagSize then bagSize, limit = size, size end
+end
+
+-- settings save themselves to the executor's folder
+local FILE, lastSaved = "DKsWheelieConfig.json", nil
+local function saveConfig()
+	if not writefile then return end
+	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
+		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize })
+	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
+end
+pcall(function()
+	if not (readfile and isfile and isfile(FILE)) then return end
+	local d = Http:JSONDecode(readfile(FILE))
+	CFG.cast = math.clamp(tonumber(d.cast) or CFG.cast, 0.3, 1.6)
+	CFG.rest = math.clamp(tonumber(d.rest) or CFG.rest, 1.5, 10)
+	CFG.lead = math.clamp(tonumber(d.lead) or CFG.lead, 0, 0.22)
+	if type(d.holdRight) == "boolean" then holdRight = d.holdRight end
+	rodIndex = rods[d.rod] and d.rod or 1
+	for _, t in ipairs(tiers) do
+		if type(d.keep) == "table" and type(d.keep[t]) == "boolean" then keep[t] = d.keep[t] end
+	end
+	limit, bagSize = tonumber(d.limit) or limit, tonumber(d.bagSize)
+	rodLine.Text = rods[rodIndex][1]
+end)
+
 local function stop(msg)
 	run = run + 1
 	press(false)
@@ -303,6 +370,7 @@ local function start(auto)
 			if run ~= id then return end
 			if card then
 				caught = caught + 1
+				if not gameCount() then filled = filled + 1 end
 				totals[tier] = totals[tier] + 1
 				local name = card:FindFirstChild("TextLabel")
 				catchLine.Text = tier .. ": " .. (name and name.Text or "fish")
@@ -312,6 +380,8 @@ local function start(auto)
 			end
 		end
 		while run == id do
+			sync()
+			if filled >= limit then return stop("Backpack full: " .. filled .. "/" .. limit) end
 			local ok, err = pcall(cycle)
 			if not ok then
 				warn("DKs loop: " .. tostring(err))
@@ -332,23 +402,58 @@ local function reverse()
 	dir.Text = holdRight and "Hold moves right   F9" or "Hold moves left   F9"
 end
 local function quit()
+	saveConfig()
 	stop()
 	alive = false
 	for _, c in ipairs(conns) do c:Disconnect() end
-	gui:Destroy()
+	tween(uiScale, { Scale = base * 0.85 }, 0.2)
+	task.delay(0.2, function() gui:Destroy() end)
 end
 env.DKsFishStop = function() if alive then quit() end end
 
 -- main tiles
-button(main, "START", 8, 154, 104, function() start(true) end, 0x966316)
-button(main, "SINGLE", 118, 154, 104, function() start(false) end)
-button(main, "STOP", 228, 154, 104, function() stop() end)
-button(main, "FILTER", 8, 192, 104, function() show("filters") end)
-button(main, "ALERTS", 118, 192, 104, function() show("alerts") end)
-button(main, "SETTINGS", 228, 192, 104, function() show("settings") end)
+button(main, "Start", 8, 154, 104, function() start(true) end, 0x0A84FF)
+button(main, "Single", 118, 154, 104, function() start(false) end)
+button(main, "Stop", 228, 154, 104, function() stop() end, 0xFF453A)
+button(main, "Filter", 8, 192, 104, function() show("filters") end)
+button(main, "Alerts", 118, 192, 104, function() show("alerts") end)
+button(main, "Settings", 228, 192, 104, function() show("settings") end)
+
+-- backpack
+local bag = page("backpack")
+local open = button(main, "Backpack", 8, 230, 324, function() show("backpack") end)
+label(bag, "The macro stops when Filled reaches Capacity.\nTap a number to type it.", 8, 8, 324, 40, 0xFFFFFF)
+local draws = {}
+local function counter(name, y, lo, get, set)
+	label(bag, name, 8, y, 324, 20)
+	local input = make("TextBox", bag, "", 52, y + 24, 236, 30)
+	input.BackgroundColor3, input.ClearTextOnFocus = hex(0x2C2C2E), true
+	local function draw()
+		if not input:IsFocused() then input.Text = tostring(get()) end
+	end
+	local function put(n)
+		set(math.clamp(math.floor(n), lo, math.max(200, bagSize or 0)))
+		draw()
+	end
+	button(bag, "-", 8, y + 24, 40, function() put(get() - 1) end)
+	button(bag, "+", 292, y + 24, 40, function() put(get() + 1) end)
+	input.FocusLost:Connect(function() put(tonumber(input.Text) or get()) end)
+	table.insert(draws, draw)
+end
+counter("Filled right now", 60, 0, function() return filled end, function(n) filled = n end)
+counter("Capacity (stop at)", 130, 1, function() return limit end, function(n) limit = n end)
+button(bag, "Use my backpack's capacity", 8, 214, 324, function() limit = bagSize or limit end)
+button(bag, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
+table.insert(conns, RunService.Heartbeat:Connect(function()
+	sync()
+	open.Text = "Backpack  " .. filled .. "/" .. limit
+	if bag.Visible then
+		for _, draw in ipairs(draws) do draw() end
+	end
+end))
 
 -- settings
-button(settings, rods[1][1], 8, 8, 324, function(b)
+button(settings, rods[rodIndex][1], 8, 8, 324, function(b)
 	rodIndex = rodIndex % #rods + 1
 	b.Text, rodLine.Text = rods[rodIndex][1], rods[rodIndex][1]
 end)
@@ -365,26 +470,37 @@ end
 stepper("Cast duration", 48, "cast", 0.02, 0.3, 1.6, 1000, " ms")
 stepper("Recast delay", 86, "rest", 0.5, 1.5, 10, 1, " s")
 stepper("Fish prediction", 124, "lead", 0.005, 0, 0.22, 1000, " ms")
-dir = button(settings, "Hold moves right   F9", 8, 170, 324, reverse)
+dir = button(settings, holdRight and "Hold moves right   F9" or "Hold moves left   F9", 8, 170, 324, reverse)
 button(settings, "Reset settings", 8, 208, 324, function()
 	CFG.cast, CFG.rest, CFG.lead = 0.82, 4.5, 0.145
 	for _, f in ipairs(refresh) do f() end
 	if not holdRight then reverse() end
 end)
-button(settings, "Done", 8, 258, 324, function() show("main") end, 0x966316)
+button(settings, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
 
 -- fish filter
 label(filters, "Which fish should I reel in? Others are skipped by re-equipping the rod.", 8, 6, 324, 34)
 local ticks = {}
 local function drawFilter()
-	for t, b in pairs(ticks) do b.Text = (keep[t] and "[x] " or "[  ] ") .. t end
+	for t, sw in pairs(ticks) do
+		tween(sw.track, { BackgroundColor3 = hex(keep[t] and 0x30D158 or 0x48484A) })
+		tween(sw.knob, { Position = UDim2.fromOffset(keep[t] and 22 or 2, 2) })
+	end
 	local n = filtering()
 	filterLine.Text = n == 6 and "All rarities" or n .. " of 6 rarities"
 end
 for i = 1, 6 do
 	local t = tiers[i]
-	ticks[t] = button(filters, t, 8, 10 + i * 34, 324, function() keep[t] = not keep[t] drawFilter() end)
-	ticks[t].TextColor3 = hex(palette[t])
+	local row = button(filters, t, 8, 10 + i * 34, 324, function() keep[t] = not keep[t] drawFilter() end)
+	row.TextColor3, row.TextXAlignment = hex(palette[t]), Enum.TextXAlignment.Left
+	Instance.new("UIPadding", row).PaddingLeft = UDim.new(0, 12)
+	local track = Instance.new("Frame", row)
+	track.Size, track.Position, track.BorderSizePixel = UDim2.fromOffset(42, 22), UDim2.new(1, -50, 0, 4), 0
+	local knob = Instance.new("Frame", track)
+	knob.Size, knob.BorderSizePixel, knob.BackgroundColor3 = UDim2.fromOffset(18, 18), 0, hex(0xFFFFFF)
+	round(track, 11)
+	round(knob, 9)
+	ticks[t] = { track = track, knob = knob }
 end
 local function preset(all)
 	for _, t in ipairs(tiers) do keep[t] = all or t == "Rare" or t == "Legendary" end
@@ -392,14 +508,14 @@ local function preset(all)
 end
 button(filters, "All", 8, 258, 80, function() preset(true) end)
 button(filters, "Rare + Legendary", 94, 258, 150, function() preset(false) end)
-button(filters, "Done", 250, 258, 82, function() show("main") end, 0x966316)
+button(filters, "Done", 250, 258, 82, function() show("main") end, 0x0A84FF)
 drawFilter()
 
 -- catch alerts
 label(alerts, "Catch alerts\nDiscord webhook URL (this session only)", 8, 8, 324, 36)
 local box = make("TextBox", alerts, "", 8, 50, 324, 30)
-box.PlaceholderText, box.ClearTextOnFocus, box.BackgroundColor3 = "Paste webhook URL", false, hex(0x333A49)
-hookState = label(alerts, "Offline.", 8, 122, 324, 30, 0xADB5C7)
+box.PlaceholderText, box.ClearTextOnFocus, box.BackgroundColor3 = "Paste webhook URL", false, hex(0x2C2C2E)
+hookState = label(alerts, "Offline.", 8, 122, 324, 30, 0x98989F)
 button(alerts, "Link", 8, 86, 104, function()
 	local url = box.Text:match("^%s*(.-)%s*$")
 	if url:match("^https://discord%.com/api/webhooks/%d+/[%w%._%-]+$") then
@@ -411,7 +527,7 @@ end)
 button(alerts, "Send test", 118, 86, 104, function() post("Test alert", "Catch alerts are connected.", 0x1181FA) end)
 button(alerts, "Disconnect", 228, 86, 104, function() hook, hookState.Text = "", "Offline." end)
 local sheet = label(alerts, "", 8, 154, 324, 96)
-button(alerts, "Back to dashboard", 8, 258, 324, function() show("main") end, 0x966316)
+button(alerts, "Back to dashboard", 8, 258, 324, function() show("main") end, 0x0A84FF)
 table.insert(conns, RunService.Heartbeat:Connect(function()
 	if not alerts.Visible then return end
 	local text = "SESSION TOTALS"
@@ -429,5 +545,11 @@ table.insert(conns, UIS.InputBegan:Connect(function(input)
 	elseif k == Enum.KeyCode.F9 then reverse()
 	elseif k == Enum.KeyCode.F10 then quit() end
 end))
+task.spawn(function()
+	while alive do
+		saveConfig()
+		task.wait(1)
+	end
+end)
 say("Ready")
 ]==])()
