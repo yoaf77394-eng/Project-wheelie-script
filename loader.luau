@@ -397,13 +397,26 @@ local function pressSell()
 	if not done then
 		sellNote = (open and "" or "screen not seen, ") .. hits .. " presses reached Sell All"
 	end
-	-- tap the far left to leave the sell screen (our menu is hidden so it isn't hit)
+	-- close the sell screen: tap the spot above the panel (our menu is hidden so it isn't hit)
+	local function stillOpen()
+		return shown(o) and o.AbsolutePosition.Y + o.AbsoluteSize.Y / 2 + inset.Y < screen.Y
+	end
+	local x, y = screen.X * 0.521, screen.Y * 0.081 -- top middle
 	gui.Enabled = false
 	task.wait(0.1)
-	tap(screen.X * 0.02, screen.Y / 2)
-	task.wait(0.1)
+	tap(x, y)
+	task.wait(0.7)
+	if stillOpen() then
+		touch(x, y)
+		task.wait(0.7)
+	end
+	if stillOpen() and firesignal then
+		-- the game's own "tapped outside the panel" button
+		local outside = pg.FishSell:FindFirstChild("ClickOutside")
+		if outside then pcall(firesignal, outside.Activated) end
+		task.wait(0.7)
+	end
 	gui.Enabled = true
-	task.wait(0.8)
 	return done
 end
 
