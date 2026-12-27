@@ -271,8 +271,8 @@ end
 
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
-local autoSell, route, selling, recording = false, nil, false, false
-local sellNote = "check your route"
+local autoSell, sellSpot, selling = false, nil, false
+local sellNote = "check your sell spot"
 local function gameCount()
 	local o = pg:FindFirstChild("Toolbox")
 	for _, name in ipairs({ "Interface", "Hotbar", "BackpackSlot", "Button", "FishCount" }) do
@@ -312,7 +312,7 @@ local function pressSell()
 				if far and far <= p.MaxActivationDistance then
 					local match = words:find("sell")
 					local score = match and far or far + 10000
-					if (match or route) and score < bestScore then best, bestScore = p, score end
+					if (match or sellSpot) and score < bestScore then best, bestScore = p, score end
 				end
 			end
 		end
@@ -425,78 +425,45 @@ local function body()
 	return char, char and char:FindFirstChildOfClass("Humanoid"), char and char:FindFirstChild("HumanoidRootPart")
 end
 
--- follow the recorded steps; returns whether it arrived and how far it got
-local function follow(points, id)
+-- walk the last few studs, so the seller notices us arriving
+local function stepIn()
 	local _, hum, root = body()
-	if not (hum and root) then return false, 0 end
-	for n, p in ipairs(points) do
-		local target = Vector3.new(p[1], p[2], p[3])
-		if p[4] == 1 then hum.Jump = true end
-		local best, since = math.huge, os.clock()
-		while true do
-			if run ~= id then
-				hum:MoveTo(root.Position)
-				return false, n - 1
-			end
-			local gap = target - root.Position
-			local flat = Vector3.new(gap.X, 0, gap.Z).Magnitude
-			if flat < 2.5 then break end
-			if flat < best - 0.5 then
-				best, since = flat, os.clock()
-			elseif os.clock() - since > 3 then
-				return false, n - 1
-			elseif os.clock() - since > 1 then
-				hum.Jump = true
-			end
-			hum:MoveTo(target)
-			task.wait()
-		end
-	end
-	return true, #points
+	if not (hum and root) then return end
+	local untilTime = os.clock() + 3
+	repeat
+		hum:MoveTo(sellSpot.Position)
+		task.wait(0.1)
+		local gap = sellSpot.Position - root.Position
+	until Vector3.new(gap.X, 0, gap.Z).Magnitude < 2 or os.clock() > untilTime
 end
 
 -- returns: sold, and false if we could not get back
 local function sellAll()
 	local char = body()
 	local count = gameCount()
-	if selling or recording or not char or not count then return false end
+	if selling or not char or not count then return false end
 	if count == 0 then return true end
-	local home = char:GetPivot()
-	local first = route and Vector3.new(route[1][1], route[1][2], route[1][3])
-	if first and (home.Position - first).Magnitude > 25 then
-		warn("DKs sell: stand where you started recording the route")
-		return false
-	end
 	selling = true
-	local id, reached, back = run, 0, nil
+	local id, home, back = run, char:GetPivot(), nil
 	local ok, result = pcall(function()
-		if route then
-			local arrived
-			arrived, reached = follow(route, id)
-			if not arrived then return false end
-			task.wait(0.5)
-		end
-		for attempt = 1, 3 do
-			if pressSell() then return true end
-			if run ~= id or attempt == 3 then break end
-			-- step back and walk in again to reopen the seller
-			if route then
-				local first, out, again = math.max(1, reached - 4), {}, {}
-				for n = reached - 1, first, -1 do table.insert(out, route[n]) end
-				for n = first + 1, reached do table.insert(again, route[n]) end
-				if follow(out, id) then follow(again, id) end
+		for _ = 1, 3 do
+			if sellSpot then
+				-- arrive just behind the spot, then step in
+				char:PivotTo(sellSpot * CFrame.new(0, 0, 8))
+				task.wait(1)
+				stepIn()
+				task.wait(0.5)
 			end
-			task.wait(1.5)
+			if pressSell() then return true end
+			if run ~= id then break end
+			task.wait(1)
 		end
 		return false
 	end)
-	if route and run == id then
-		-- retrace only the steps we actually took
-		local steps = {}
-		for n = reached, 1, -1 do table.insert(steps, route[n]) end
-		table.insert(steps, { home.X, home.Y, home.Z })
-		back = follow(steps, id)
-		if back then char:PivotTo(CFrame.new(char:GetPivot().Position) * home.Rotation) end
+	if sellSpot then
+		char:PivotTo(home)
+		task.wait(1)
+		back = (char:GetPivot().Position - home.Position).Magnitude < 15
 	end
 	selling = false
 	if not ok then warn("DKs sell: " .. tostring(result)) end
@@ -509,7 +476,7 @@ local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
 		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
-		place = game.PlaceId, route = route })
+		place = game.PlaceId, spot = sellSpot and { sellSpot:GetComponents() } or nil })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -520,7 +487,9 @@ pcall(function()
 	CFG.lead = math.clamp(tonumber(d.lead) or CFG.lead, 0, 0.22)
 	if type(d.holdRight) == "boolean" then holdRight = d.holdRight end
 	autoSell = d.autoSell == true
-	if d.place == game.PlaceId and type(d.route) == "table" and #d.route > 1 then route = d.route end
+	if d.place == game.PlaceId and type(d.spot) == "table" and #d.spot == 12 then
+		sellSpot = CFrame.new(unpack(d.spot))
+	end
 	rodIndex = rods[d.rod] and d.rod or 1
 	for _, t in ipairs(tiers) do
 		if type(d.keep) == "table" and type(d.keep[t]) == "boolean" then keep[t] = d.keep[t] end
@@ -606,7 +575,7 @@ local function start(auto)
 				say("Selling")
 				local _, back = sellAll()
 				if run ~= id then return end
-				if back == false then return stop("Could not walk back") end
+				if back == false then return stop("Could not teleport back") end
 				sync()
 			end
 			if filled >= limit then
@@ -712,32 +681,12 @@ button(bag, "Sell now", 174, 188, 158, function(b)
 	b.Text = "Sell now"
 end)
 button(bag, "Use game capacity", 8, 222, 158, function() limit = bagSize or limit end)
-button(bag, route and "Redo route" or "Record route", 174, 222, 158, function(b)
-	if recording then
-		recording = false
-		return
+button(bag, sellSpot and "Sell spot: saved" or "Set sell spot", 174, 222, 158, function(b)
+	local char = body()
+	if char and not selling then
+		sellSpot = char:GetPivot()
+		b.Text = "Sell spot: saved"
 	end
-	local _, hum, root = body()
-	if not (hum and root) or selling then return end
-	stop()
-	recording, b.Text = true, "Finish route"
-	task.spawn(function()
-		local points, last = {}, nil
-		local function add()
-			local p = root.Position
-			local jump = hum:GetState() == Enum.HumanoidStateType.Jumping and 1 or 0
-			table.insert(points, { p.X, p.Y, p.Z, jump })
-			last = p
-		end
-		while recording and alive and root.Parent do
-			if not last or (root.Position - last).Magnitude >= 3 then add() end
-			task.wait(0.1)
-		end
-		if root.Parent then add() end
-		recording = false
-		if #points > 2 then route = points end
-		b.Text = route and "Redo route" or "Record route"
-	end)
 end)
 button(bag, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
 table.insert(conns, RunService.Heartbeat:Connect(function()
