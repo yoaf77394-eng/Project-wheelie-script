@@ -272,6 +272,7 @@ end
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
 local autoSell, sellSpot, selling = false, nil, false
+local sellWay = 1 -- the press method that last worked
 local sellNote = "check your sell spot"
 local function gameCount()
 	local o = pg:FindFirstChild("Toolbox")
@@ -290,7 +291,7 @@ local function sync()
 end
 
 -- presses the game's Sell All; true only if the backpack count drops
-local function pressSell()
+local function pressSell(once)
 	local before = gameCount()
 	local o = pg:FindFirstChild("FishSell")
 	for _, name in ipairs({ "Stage", "Panel", "Summary", "secondary", "TextButton" }) do
@@ -371,11 +372,16 @@ local function pressSell()
 		table.insert(ways, function() tap(at.X, at.Y) end)
 		table.insert(ways, function() touch(at.X, at.Y) end)
 	end
-	gui.Enabled = false -- so our menu cannot catch the taps
 	local done = false
-	for n, press in ipairs(ways) do
+	-- Sell now uses one method; auto sell goes through them until one works
+	local first, order = (sellWay - 1) % #ways + 1, {}
+	for k = 0, once and 0 or #ways - 1 do
+		table.insert(order, (first - 1 + k) % #ways + 1)
+	end
+	for _, n in ipairs(order) do
+		local press = ways[n]
 		-- Sell All needs two presses; a third covers one that was missed
-		for _ = 1, 3 do
+		for _ = 1, once and 2 or 3 do
 			local ok, err = pcall(press)
 			if not ok then
 				warn("DKs sell: " .. tostring(err))
@@ -386,14 +392,14 @@ local function pressSell()
 			if now and now < before then break end
 		end
 		if sold() then
-			done = true
+			done, sellWay = true, n
 			print("DKs sell: method " .. n .. " worked")
 			break
 		end
 		task.wait(1)
 	end
 	watch:Disconnect()
-	gui.Enabled = true
+	if once and not done then sellWay = first % #ways + 1 end -- next tap tries another
 	if not done then
 		sellNote = (open and "" or "screen not seen, ") .. hits .. " presses reached Sell All"
 	end
@@ -402,7 +408,6 @@ local function pressSell()
 		return shown(o) and o.AbsolutePosition.Y + o.AbsoluteSize.Y / 2 + inset.Y < screen.Y
 	end
 	local x, y = screen.X * 0.521, screen.Y * 0.081 -- top middle
-	gui.Enabled = false
 	task.wait(0.1)
 	tap(x, y)
 	task.wait(0.7)
@@ -416,7 +421,6 @@ local function pressSell()
 		if outside then pcall(firesignal, outside.Activated) end
 		task.wait(0.7)
 	end
-	gui.Enabled = true
 	return done
 end
 
@@ -438,7 +442,7 @@ local function stepIn()
 end
 
 -- returns: sold, and false if we could not get back
-local function sellAll()
+local function sellAll(once)
 	local char = body()
 	local count = gameCount()
 	if selling or not char or not count then return false end
@@ -446,7 +450,7 @@ local function sellAll()
 	selling = true
 	local id, home, back = run, char:GetPivot(), nil
 	local ok, result = pcall(function()
-		for _ = 1, 3 do
+		for _ = 1, once and 1 or 3 do
 			if sellSpot then
 				-- arrive just behind the spot, then step in
 				char:PivotTo(sellSpot * CFrame.new(0, 0, 8))
@@ -454,7 +458,7 @@ local function sellAll()
 				stepIn()
 				task.wait(0.5)
 			end
-			if pressSell() then return true end
+			if pressSell(once) then return true end
 			if run ~= id then break end
 			task.wait(1)
 		end
@@ -476,7 +480,7 @@ local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
 		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
-		place = game.PlaceId, spot = sellSpot and { sellSpot:GetComponents() } or nil, hook = hook })
+		place = game.PlaceId, spot = sellSpot and { sellSpot:GetComponents() } or nil, hook = hook, sellWay = sellWay })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -487,6 +491,7 @@ pcall(function()
 	CFG.lead = math.clamp(tonumber(d.lead) or CFG.lead, 0, 0.22)
 	if type(d.holdRight) == "boolean" then holdRight = d.holdRight end
 	autoSell = d.autoSell == true
+	sellWay = tonumber(d.sellWay) or 1
 	if type(d.hook) == "string" then hook = d.hook end
 	if d.place == game.PlaceId and type(d.spot) == "table" and #d.spot == 12 then
 		sellSpot = CFrame.new(unpack(d.spot))
@@ -674,8 +679,9 @@ local toggleSell = button(bag, sellText(), 8, 188, 158, function(b)
 	tween(b, { BackgroundColor3 = hex(autoSell and 0x30D158 or 0x2C2C2E) })
 end, autoSell and 0x30D158 or nil)
 button(bag, "Sell now", 174, 188, 158, function(b)
+	if selling then return end
 	b.Text = "Selling..."
-	local ok = sellAll()
+	local ok = sellAll(true)
 	b.Text = ok and "Sold" or "Could not sell"
 	if not ok then say(sellNote) end
 	task.wait(2)
