@@ -271,9 +271,11 @@ end
 
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
-local autoSell, sellSpot, selling = false, nil, false
+local autoSell, selling = false, false
+local FISH_AT = Vector3.new(1799.23, 89.68, -1433.10)
+local SELL_AT = Vector3.new(698.05, 104.24, -570.50)
 local sellWay = 1 -- the press method that last worked
-local sellNote = "check your sell spot"
+local sellNote = "sell menu did not work"
 local function gameCount()
 	local o = pg:FindFirstChild("Toolbox")
 	for _, name in ipairs({ "Interface", "Hotbar", "BackpackSlot", "Button", "FishCount" }) do
@@ -291,7 +293,7 @@ local function sync()
 end
 
 -- presses the game's Sell All; true only if the backpack count drops
-local function pressSell(once)
+local function pressSell(onSold)
 	local before = gameCount()
 	local o = pg:FindFirstChild("FishSell")
 	for _, name in ipairs({ "Stage", "Panel", "Summary", "secondary", "TextButton" }) do
@@ -313,21 +315,21 @@ local function pressSell(once)
 				if far and far <= p.MaxActivationDistance then
 					local match = words:find("sell")
 					local score = match and far or far + 10000
-					if (match or sellSpot) and score < bestScore then best, bestScore = p, score end
+					if score < bestScore then best, bestScore = p, score end
 				end
 			end
 		end
 		if best then
 			pcall(fireproximityprompt, best)
-			task.wait(1.5)
+			task.wait(0.15)
 		end
 	end
 	local function sold()
-		local untilTime = os.clock() + 1.5
+		local untilTime = os.clock() + 1
 		while os.clock() < untilTime do
 			local now = gameCount()
 			if now and now < before then return true end
-			task.wait(0.2)
+			task.wait(0.05)
 		end
 		return false
 	end
@@ -348,7 +350,7 @@ local function pressSell(once)
 	local at, last, open = nil, nil, false
 	local untilTime = os.clock() + 7
 	while not open and os.clock() < untilTime do
-		task.wait(0.25)
+		task.wait(0.05)
 		at = o.AbsolutePosition + o.AbsoluteSize / 2
 		open = shown(o) and at.Y + inset.Y < screen.Y and last ~= nil and (at - last).Magnitude < 1
 		last = at
@@ -373,21 +375,21 @@ local function pressSell(once)
 		table.insert(ways, function() touch(at.X, at.Y) end)
 	end
 	local done = false
-	-- Sell now uses one method; auto sell goes through them until one works
+	-- try the method that last worked first, then the others
 	local first, order = (sellWay - 1) % #ways + 1, {}
-	for k = 0, once and 0 or #ways - 1 do
+	for k = 0, #ways - 1 do
 		table.insert(order, (first - 1 + k) % #ways + 1)
 	end
 	for _, n in ipairs(order) do
 		local press = ways[n]
 		-- Sell All needs two presses; a third covers one that was missed
-		for _ = 1, once and 2 or 3 do
+		for _ = 1, 3 do
 			local ok, err = pcall(press)
 			if not ok then
 				warn("DKs sell: " .. tostring(err))
 				break
 			end
-			task.wait(0.7)
+			task.wait(0.1)
 			local now = gameCount()
 			if now and now < before then break end
 		end
@@ -396,10 +398,10 @@ local function pressSell(once)
 			print("DKs sell: method " .. n .. " worked")
 			break
 		end
-		task.wait(1)
+		task.wait(0.1)
 	end
 	watch:Disconnect()
-	if once and not done then sellWay = first % #ways + 1 end -- next tap tries another
+	if done and onSold then onSold() end -- leave before closing the menu
 	if not done then
 		sellNote = (open and "" or "screen not seen, ") .. hits .. " presses reached Sell All"
 	end
@@ -408,18 +410,19 @@ local function pressSell(once)
 		return shown(o) and o.AbsolutePosition.Y + o.AbsoluteSize.Y / 2 + inset.Y < screen.Y
 	end
 	local x, y = screen.X * 0.521, screen.Y * 0.081 -- top middle
-	task.wait(0.1)
-	tap(x, y)
-	task.wait(0.7)
+	if stillOpen() then
+		tap(x, y)
+		task.wait(0.15)
+	end
 	if stillOpen() then
 		touch(x, y)
-		task.wait(0.7)
+		task.wait(0.15)
 	end
 	if stillOpen() and firesignal then
 		-- the game's own "tapped outside the panel" button
 		local outside = pg.FishSell:FindFirstChild("ClickOutside")
 		if outside then pcall(firesignal, outside.Activated) end
-		task.wait(0.7)
+		task.wait(0.15)
 	end
 	return done
 end
@@ -427,18 +430,6 @@ end
 local function body()
 	local char = Players.LocalPlayer.Character
 	return char, char and char:FindFirstChildOfClass("Humanoid"), char and char:FindFirstChild("HumanoidRootPart")
-end
-
--- walk the last few studs, so the seller notices us arriving
-local function stepIn()
-	local _, hum, root = body()
-	if not (hum and root) then return end
-	local untilTime = os.clock() + 3
-	repeat
-		hum:MoveTo(sellSpot.Position)
-		task.wait(0.1)
-		local gap = sellSpot.Position - root.Position
-	until Vector3.new(gap.X, 0, gap.Z).Magnitude < 2 or os.clock() > untilTime
 end
 
 -- returns: sold, and false if we could not get back
@@ -451,24 +442,26 @@ local function sellAll(once)
 	local id, home, back = run, char:GetPivot(), nil
 	local ok, result = pcall(function()
 		for _ = 1, once and 1 or 3 do
-			if sellSpot then
-				-- arrive just behind the spot, then step in
-				char:PivotTo(sellSpot * CFrame.new(0, 0, 8))
-				task.wait(1)
-				stepIn()
-				task.wait(0.5)
+			pcall(function() Players.LocalPlayer:RequestStreamAroundAsync(SELL_AT) end)
+			char:PivotTo(CFrame.new(SELL_AT) * home.Rotation)
+			task.wait(0.25)
+			-- a small step, so the seller notices us
+			local _, hum, root = body()
+			if hum and root then
+				hum:MoveTo(SELL_AT + root.CFrame.LookVector * 2)
+				task.wait(0.08)
+				hum:MoveTo(SELL_AT)
+				task.wait(0.08)
 			end
-			if pressSell(once) then return true end
+			if pressSell(function() char:PivotTo(home) end) then return true end
 			if run ~= id then break end
-			task.wait(1)
+			task.wait(3)
 		end
 		return false
 	end)
-	if sellSpot then
-		char:PivotTo(home)
-		task.wait(1)
-		back = (char:GetPivot().Position - home.Position).Magnitude < 15
-	end
+	char:PivotTo(home)
+	task.wait(0.1)
+	back = (char:GetPivot().Position - home.Position).Magnitude < 5
 	selling = false
 	if not ok then warn("DKs sell: " .. tostring(result)) end
 	return ok and result, back
@@ -480,7 +473,7 @@ local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
 		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
-		place = game.PlaceId, spot = sellSpot and { sellSpot:GetComponents() } or nil, hook = hook, sellWay = sellWay })
+		hook = hook, sellWay = sellWay })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -493,9 +486,6 @@ pcall(function()
 	autoSell = d.autoSell == true
 	sellWay = tonumber(d.sellWay) or 1
 	if type(d.hook) == "string" then hook = d.hook end
-	if d.place == game.PlaceId and type(d.spot) == "table" and #d.spot == 12 then
-		sellSpot = CFrame.new(unpack(d.spot))
-	end
 	rodIndex = rods[d.rod] and d.rod or 1
 	for _, t in ipairs(tiers) do
 		if type(d.keep) == "table" and type(d.keep[t]) == "boolean" then keep[t] = d.keep[t] end
@@ -512,6 +502,8 @@ end
 
 local function start(auto)
 	stop("Starting in 3s: aim at water")
+	local char = body()
+	if auto and char then char:PivotTo(CFrame.new(FISH_AT) * char:GetPivot().Rotation) end
 	local id = run
 	task.spawn(function()
 		task.wait(3)
@@ -651,7 +643,7 @@ button(main, "Settings", 228, 192, 104, function() show("settings") end)
 
 -- backpack
 local bag = page("backpack")
-local open = button(main, "Backpack", 8, 230, 324, function() show("backpack") end)
+local open = button(main, "Backpack", 8, 230, 158, function() show("backpack") end)
 label(bag, "The macro stops when Filled reaches Capacity.\nTap a number to type it.", 8, 8, 324, 40, 0xFFFFFF)
 local draws = {}
 local function counter(name, y, lo, get, set)
@@ -679,22 +671,19 @@ local toggleSell = button(bag, sellText(), 8, 188, 158, function(b)
 	tween(b, { BackgroundColor3 = hex(autoSell and 0x30D158 or 0x2C2C2E) })
 end, autoSell and 0x30D158 or nil)
 button(bag, "Sell now", 174, 188, 158, function(b)
-	if selling then return end
+	if selling or b.Text ~= "Sell now" then return end
 	b.Text = "Selling..."
 	local ok = sellAll(true)
 	b.Text = ok and "Sold" or "Could not sell"
 	if not ok then say(sellNote) end
-	task.wait(2)
+	local result = b.Text
+	for seconds = 3, 1, -1 do
+		b.Text = result .. " (" .. seconds .. ")"
+		task.wait(1)
+	end
 	b.Text = "Sell now"
 end)
-button(bag, "Use game capacity", 8, 222, 158, function() limit = bagSize or limit end)
-button(bag, sellSpot and "Sell spot: saved" or "Set sell spot", 174, 222, 158, function(b)
-	local char = body()
-	if char and not selling then
-		sellSpot = char:GetPivot()
-		b.Text = "Sell spot: saved"
-	end
-end)
+button(bag, "Use game capacity", 8, 222, 324, function() limit = bagSize or limit end)
 button(bag, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
 table.insert(conns, RunService.Heartbeat:Connect(function()
 	sync()
@@ -703,6 +692,27 @@ table.insert(conns, RunService.Heartbeat:Connect(function()
 		for _, draw in ipairs(draws) do draw() end
 	end
 end))
+
+-- teleports
+local places = page("teleports")
+button(main, "Teleports", 174, 230, 158, function() show("teleports") end)
+label(places, "Teleports\nTeleporting stops the fishing macro.", 8, 8, 324, 40)
+for i, place in ipairs({
+	{ "Sell Fish", SELL_AT },
+	{ "Dealership", Vector3.new(1578.50, 101.45, -536.74) },
+	{ "Fish Shop", Vector3.new(4263.79, 102.40, -1308.22) },
+	{ "Basketball Court", Vector3.new(4275.55, 103.77, -999.09) },
+	{ "Workshop", Vector3.new(73.08, 103.58, -755.08) },
+}) do
+	button(places, place[1], 8, 20 + i * 40, 324, function()
+		local char = body()
+		if not char or selling then return end
+		stop("Teleported to " .. place[1])
+		pcall(function() Players.LocalPlayer:RequestStreamAroundAsync(place[2]) end)
+		char:PivotTo(CFrame.new(place[2]) * char:GetPivot().Rotation)
+	end)
+end
+button(places, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
 
 -- settings
 button(settings, rods[rodIndex][1], 8, 8, 324, function(b)
