@@ -272,6 +272,7 @@ end
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
 local autoSell, selling = false, false
+local stats = { active = false, played = 0, run = 0, minutes = 0, earned = 0 }
 local FISH_AT = Vector3.new(1799.23, 89.68, -1433.10)
 local SELL_AT = Vector3.new(698.05, 104.24, -570.50)
 local sellWay = 1 -- the press method that last worked
@@ -473,7 +474,7 @@ local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
 		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
-		hook = hook, sellWay = sellWay })
+		hook = hook, sellWay = sellWay, minutes = stats.minutes })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -485,6 +486,7 @@ pcall(function()
 	if type(d.holdRight) == "boolean" then holdRight = d.holdRight end
 	autoSell = d.autoSell == true
 	sellWay = tonumber(d.sellWay) or 1
+	stats.minutes = math.clamp(tonumber(d.minutes) or 0, 0, 1440)
 	if type(d.hook) == "string" then hook = d.hook end
 	rodIndex = rods[d.rod] and d.rod or 1
 	for _, t in ipairs(tiers) do
@@ -495,6 +497,7 @@ pcall(function()
 end)
 
 local function stop(msg)
+	stats.active = false
 	run = run + 1
 	press(false)
 	say(msg or "Stopped")
@@ -502,6 +505,7 @@ end
 
 local function start(auto)
 	stop("Starting in 3s: aim at water")
+	stats.active, stats.run = true, 0
 	local char = body()
 	if auto and char then char:PivotTo(CFrame.new(FISH_AT) * char:GetPivot().Rotation) end
 	local id = run
@@ -643,7 +647,7 @@ button(main, "Settings", 228, 192, 104, function() show("settings") end)
 
 -- backpack
 local bag = page("backpack")
-local open = button(main, "Backpack", 8, 230, 158, function() show("backpack") end)
+local open = button(main, "Backpack", 8, 230, 104, function() show("backpack") end)
 label(bag, "The macro stops when Filled reaches Capacity.\nTap a number to type it.", 8, 8, 324, 40, 0xFFFFFF)
 local draws = {}
 local function counter(name, y, lo, get, set)
@@ -687,7 +691,7 @@ button(bag, "Use game capacity", 8, 222, 324, function() limit = bagSize or limi
 button(bag, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
 table.insert(conns, RunService.Heartbeat:Connect(function()
 	sync()
-	open.Text = "Backpack  " .. filled .. "/" .. limit
+	open.TextSize, open.Text = 11, "Backpack " .. filled .. "/" .. limit
 	if bag.Visible then
 		for _, draw in ipairs(draws) do draw() end
 	end
@@ -695,7 +699,7 @@ end))
 
 -- teleports
 local places = page("teleports")
-button(main, "Teleports", 174, 230, 158, function() show("teleports") end)
+button(main, "Teleports", 118, 230, 104, function() show("teleports") end)
 label(places, "Teleports\nTeleporting stops the fishing macro.", 8, 8, 324, 40)
 for i, place in ipairs({
 	{ "Sell Fish", SELL_AT },
@@ -713,6 +717,58 @@ for i, place in ipairs({
 	end)
 end
 button(places, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
+
+-- session stats and auto stop timer
+do
+	local panel = page("stats")
+	button(main, "Stats", 228, 230, 104, function() show("stats") end)
+	label(panel, "Session stats", 8, 6, 324, 22)
+	local readout = label(panel, "", 8, 32, 324, 82, 0x98989F)
+	local timerLine = label(panel, "", 8, 118, 324, 22)
+	local box = make("TextBox", panel, "", 8, 184, 324, 30)
+	box.PlaceholderText, box.BackgroundColor3 = "Or type minutes, then press done", hex(0x2C2C2E)
+	for i, choice in ipairs({ { "Off", 0 }, { "30 min", 30 }, { "1 hour", 60 }, { "2 hours", 120 } }) do
+		button(panel, choice[1], 8 + (i - 1) * 82, 146, 78, function() stats.minutes = choice[2] end)
+	end
+	box.FocusLost:Connect(function()
+		local n = tonumber(box.Text)
+		if n then stats.minutes = math.clamp(math.floor(n), 0, 1440) end
+		box.Text = ""
+	end)
+	button(panel, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
+
+	local function clock(t)
+		t = math.floor(t)
+		return string.format("%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60)
+	end
+	local function cash()
+		local o = pg:FindFirstChild("Cash")
+		for _, name in ipairs({ "Interface", "CashCard", "Amount" }) do o = o and o:FindFirstChild(name) end
+		return o and tonumber((o.Text:gsub("[^%d]", "")))
+	end
+	table.insert(conns, RunService.Heartbeat:Connect(function(dt)
+		-- only increases count, so buying things does not lower the total
+		local now = cash()
+		if now then
+			if stats.cash and now > stats.cash then stats.earned = stats.earned + now - stats.cash end
+			stats.cash = now
+		end
+		if stats.active then
+			stats.played, stats.run = stats.played + dt, stats.run + dt
+			if stats.minutes > 0 and stats.run >= stats.minutes * 60 then stop("Timer finished") end
+		end
+		if not panel.Visible then return end
+		local rate = stats.played >= 60 and math.floor(caught * 3600 / stats.played) or "after 1 min"
+		readout.Text = "Time fished: " .. clock(stats.played) .. "\nFish caught: " .. caught
+			.. "\nFish per hour: " .. rate .. "\nMoney earned: $" .. stats.earned
+		if stats.minutes == 0 then
+			timerLine.Text = "Auto stop: off"
+		else
+			local left = stats.minutes * 60 - (stats.active and stats.run or 0)
+			timerLine.Text = "Auto stop: " .. stats.minutes .. " min  (" .. clock(math.max(0, left)) .. " left)"
+		end
+	end))
+end
 
 -- settings
 button(settings, rods[rodIndex][1], 8, 8, 324, function(b)
