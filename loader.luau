@@ -476,7 +476,7 @@ local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
 		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
-		place = game.PlaceId, spot = sellSpot and { sellSpot:GetComponents() } or nil })
+		place = game.PlaceId, spot = sellSpot and { sellSpot:GetComponents() } or nil, hook = hook })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -487,6 +487,7 @@ pcall(function()
 	CFG.lead = math.clamp(tonumber(d.lead) or CFG.lead, 0, 0.22)
 	if type(d.holdRight) == "boolean" then holdRight = d.holdRight end
 	autoSell = d.autoSell == true
+	if type(d.hook) == "string" then hook = d.hook end
 	if d.place == game.PlaceId and type(d.spot) == "table" and #d.spot == 12 then
 		sellSpot = CFrame.new(unpack(d.spot))
 	end
@@ -757,10 +758,10 @@ button(filters, "Done", 250, 258, 82, function() show("main") end, 0x0A84FF)
 drawFilter()
 
 -- catch alerts
-label(alerts, "Catch alerts\nDiscord webhook URL (this session only)", 8, 8, 324, 36)
+label(alerts, "Catch alerts\nDiscord webhook URL (saved on this device)", 8, 8, 324, 36)
 local box = make("TextBox", alerts, "", 8, 50, 324, 30)
 box.PlaceholderText, box.ClearTextOnFocus, box.BackgroundColor3 = "Paste webhook URL", false, hex(0x2C2C2E)
-hookState = label(alerts, "Offline.", 8, 122, 324, 30, 0x98989F)
+hookState = label(alerts, hook ~= "" and "Linked." or "Offline.", 8, 122, 324, 30, 0x98989F)
 button(alerts, "Link", 8, 86, 104, function()
 	local url = box.Text:match("^%s*(.-)%s*$")
 	if url:match("^https://discord%.com/api/webhooks/%d+/[%w%._%-]+$") then
