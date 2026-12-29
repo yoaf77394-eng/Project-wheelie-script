@@ -99,8 +99,7 @@ local status = label(main, "Ready to fish", 8, 56, 324, 24)
 local counts = label(main, "", 8, 82, 324, 20, 0x98989F)
 local filterLine = label(main, "All rarities", 8, 104, 324, 20, 0xFFFFFF)
 local catchLine = label(main, "No catches yet", 8, 126, 324, 20, 0x98989F)
-local rodLine = label(main, rods[1][1], 8, 266, 324, 20)
-label(main, "F6 Start  F7 Single  F8 Stop  F9 Reverse  F10 Quit", 8, 290, 324, 36, 0x636366)
+local rodLine = label(main, rods[1][1], 8, 306, 324, 20)
 local function say(t)
 	status.Text = t
 	counts.Text = casts .. " casts  /  " .. caught .. " caught  /  " .. misses .. " missed  /  " .. skipped .. " skipped"
@@ -272,6 +271,7 @@ end
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
 local autoSell, selling = false, false
+local bike = { mph = 150, hp = 500, on = false }
 local stats = { active = false, played = 0, run = 0, minutes = 0, earned = 0 }
 local FISH_AT = Vector3.new(1799.23, 89.68, -1433.10)
 local SELL_AT = Vector3.new(698.05, 104.24, -570.50)
@@ -474,7 +474,7 @@ local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
 		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
-		hook = hook, sellWay = sellWay, minutes = stats.minutes })
+		hook = hook, sellWay = sellWay, minutes = stats.minutes, mph = bike.mph, hp = bike.hp })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -486,6 +486,8 @@ pcall(function()
 	if type(d.holdRight) == "boolean" then holdRight = d.holdRight end
 	autoSell = d.autoSell == true
 	sellWay = tonumber(d.sellWay) or 1
+	bike.mph = math.clamp(tonumber(d.mph) or bike.mph, 0, 300)
+	bike.hp = math.clamp(tonumber(d.hp) or bike.hp, 0, 1000)
 	stats.minutes = math.clamp(tonumber(d.minutes) or 0, 0, 1440)
 	if type(d.hook) == "string" then hook = d.hook end
 	rodIndex = rods[d.rod] and d.rod or 1
@@ -766,6 +768,171 @@ do
 		else
 			local left = stats.minutes * 60 - (stats.active and stats.run or 0)
 			timerLine.Text = "Auto stop: " .. stats.minutes .. " min  (" .. clock(math.max(0, left)) .. " left)"
+		end
+	end))
+end
+
+-- bike boost
+do
+	local panel = page("bike")
+	button(main, "Bike (Beta)", 8, 268, 324, function() show("bike") end)
+	label(panel, "Bike boost\nHold the throttle to speed up.", 8, 6, 324, 36)
+
+	local drag
+	local function slider(name, y, key, top, unit)
+		local text = label(panel, "", 8, y, 324, 20)
+		local track = make("TextButton", panel, "", 20, y + 26, 300, 10)
+		track.BackgroundColor3, track.AutoButtonColor = hex(0x48484A), false
+		local fill = Instance.new("Frame", track)
+		fill.BackgroundColor3, fill.BorderSizePixel = hex(0x0A84FF), 0
+		round(fill, 5)
+		local knob = make("TextButton", track, "", 0, 0, 24, 24)
+		knob.BackgroundColor3, knob.AnchorPoint = hex(0xFFFFFF), Vector2.new(0.5, 0.5)
+		knob:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1, 0)
+		local function draw()
+			local a = bike[key] / top
+			fill.Size, knob.Position = UDim2.fromScale(a, 1), UDim2.fromScale(a, 0.5)
+			text.Text = name .. ": " .. bike[key] .. " " .. unit
+		end
+		local function set(x)
+			local a = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+			bike[key] = math.floor(a * top / 5 + 0.5) * 5
+			draw()
+		end
+		local function begin(input)
+			local kind = input.UserInputType
+			if kind == Enum.UserInputType.Touch or kind == Enum.UserInputType.MouseButton1 then
+				drag = { input = input, set = set }
+				frame.Draggable = false
+				set(input.Position.X)
+			end
+		end
+		track.InputBegan:Connect(begin)
+		knob.InputBegan:Connect(begin)
+		draw()
+	end
+	slider("Top speed", 48, "mph", 300, "MPH")
+	slider("Power", 100, "hp", 1000, "HP")
+	table.insert(conns, UIS.InputChanged:Connect(function(input)
+		if drag and (input == drag.input or input.UserInputType == Enum.UserInputType.MouseMovement) then
+			drag.set(input.Position.X)
+		end
+	end))
+	table.insert(conns, UIS.InputEnded:Connect(function(input)
+		local kind = input.UserInputType
+		if drag and (input == drag.input or kind == Enum.UserInputType.MouseButton1) then
+			drag = nil
+			frame.Draggable = true
+		end
+	end))
+
+	local toggle = button(panel, "Boost: Off", 8, 164, 324, function(b)
+		bike.on = not bike.on
+		b.Text = bike.on and "Boost: On" or "Boost: Off"
+		tween(b, { BackgroundColor3 = hex(bike.on and 0x30D158 or 0x2C2C2E) })
+	end)
+	local info = label(panel, "", 8, 204, 324, 40, 0x98989F)
+	button(panel, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
+
+	-- returns whether to boost, and the gear (-1 is reverse on A-Chassis)
+	local function throttle(seat)
+		local ui = pg:FindFirstChild("A-Chassis Interface")
+		local values = ui and ui:FindFirstChild("Values")
+		local gas = values and (values:FindFirstChild("InputThrottle") or values:FindFirstChild("Throttle"))
+		local brake = values and (values:FindFirstChild("InputBrake") or values:FindFirstChild("Brake"))
+		local gear = values and values:FindFirstChild("Gear")
+		gear = gear and gear.Value
+		if gear and gear < 1 then return false, gear end
+		if gas then return gas.Value > 0.5 and not (brake and brake.Value > 0.5), gear end
+		return seat:IsA("VehicleSeat") and seat.ThrottleFloat > 0.1 or UIS:IsKeyDown(Enum.KeyCode.W), gear
+	end
+
+	local originals = {}
+	local function remember(t)
+		if type(t) == "table" and not originals[t] and type(rawget(t, "SpeedLimit")) == "number"
+			and rawget(t, "SLimitBrake") ~= nil then
+			originals[t] = { t.SpeedLimit, t.SLimitBrake }
+		end
+	end
+	local function limits(raise)
+		for t, was in pairs(originals) do
+			pcall(function()
+				t.SpeedLimit = raise and math.max(was[1], bike.mph * 1.76) or was[1]
+				if raise then t.SLimitBrake = false else t.SLimitBrake = was[2] end
+			end)
+		end
+	end
+	-- quitting puts the limiter back
+	table.insert(conns, { Disconnect = function() limits(false) end })
+
+	local lastSeat, parts, wheels, target = nil, {}, {}, 0
+	table.insert(conns, RunService.Stepped:Connect(function(_, dt)
+		local char = Players.LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local seat = hum and hum.SeatPart
+		if not seat then
+			lastSeat, target, info.Text = nil, 0, "Not on a bike."
+			return
+		end
+		if seat ~= lastSeat then
+			-- every separately moving piece of the bike (body, wheels, rider)
+			lastSeat, parts, wheels = seat, {}, {}
+			local model = seat
+			while model.Parent and model.Parent ~= workspace and model.Parent:IsA("Model") do model = model.Parent end
+			local seen = {}
+			for _, p in ipairs(model:GetDescendants()) do
+				local base = p:IsA("BasePart") and p.AssemblyRootPart
+				if base and not seen[base] and not base.Anchored then
+					seen[base] = true
+					table.insert(parts, base)
+				end
+			end
+			local tune = model:FindFirstChild("A-Chassis Tune", true)
+			if tune then pcall(function() remember(require(tune)) end) end
+			-- the drive script may hold its own copy of the settings
+			if getgc then
+				for _, t in ipairs(getgc(true)) do remember(t) end
+			end
+			local folder = model:FindFirstChild("Wheels", true)
+			for _, p in ipairs(folder and folder:GetChildren() or {}) do
+				if p:IsA("BasePart") then table.insert(wheels, p) end
+			end
+		end
+		limits(bike.on)
+		local look = seat.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude < 0.1 then return end -- bike pointing straight up
+		local ahead = flat.Unit
+		local velocity = seat.AssemblyLinearVelocity
+		local speed = velocity:Dot(ahead)
+		local level = Vector3.new(velocity.X, 0, velocity.Z)
+		local total, side = level.Magnitude, (level - ahead * speed).Magnitude
+		local gas, gear = throttle(seat)
+		-- 1.76 studs a second is about 1 mph on A-Chassis speedometers
+		info.Text = math.floor(total / 1.76) .. " MPH  |  Throttle " .. (gas and "on" or "off")
+			.. "  |  Gear " .. tostring(gear or "?")
+		if not (bike.on and gas) or speed < -2 then
+			target = 0
+			return
+		end
+		-- hold our own speed so the game's drag cannot pull it back down;
+		-- never run far ahead of the real speed, so walls do not build it up
+		local top = bike.mph * 1.76
+		-- sideways motion counts too, so the total never passes the slider
+		local room = math.sqrt(math.max(top * top - side * side, 0))
+		target = math.min(room, math.max(target, speed) + bike.hp * 0.2 * math.min(dt, 0.05), speed + 80)
+		if target <= speed then return end
+		for _, p in ipairs(parts) do
+			if p.Parent then
+				local v = p.AssemblyLinearVelocity
+				p.AssemblyLinearVelocity = v + ahead * (target - v:Dot(ahead))
+			end
+		end
+		local right = seat.CFrame.RightVector
+		for _, w in ipairs(wheels) do
+			local radius = math.max(w.Size.X, w.Size.Y, w.Size.Z) / 2
+			local spin = w.AssemblyAngularVelocity
+			w.AssemblyAngularVelocity = spin - right * (spin:Dot(right) + target / radius)
 		end
 	end))
 end
