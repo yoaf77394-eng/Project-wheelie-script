@@ -847,19 +847,34 @@ do
 		return seat:IsA("VehicleSeat") and seat.ThrottleFloat > 0.1 or UIS:IsKeyDown(Enum.KeyCode.W), gear
 	end
 
-	local originals = {}
+	-- tunes: settings tables found; saved: their values from just before Boost went on
+	local tunes, saved = {}, {}
 	local function remember(t)
-		if type(t) == "table" and not originals[t] and type(rawget(t, "SpeedLimit")) == "number"
-			and rawget(t, "SLimitBrake") ~= nil then
-			originals[t] = { t.SpeedLimit, t.SLimitBrake }
+		if type(t) == "table" and type(rawget(t, "SpeedLimit")) == "number" and rawget(t, "SLimitBrake") ~= nil then
+			tunes[t] = true
 		end
 	end
 	local function limits(raise)
-		for t, was in pairs(originals) do
-			pcall(function()
-				t.SpeedLimit = raise and math.max(was[1], bike.mph * 1.76) or was[1]
-				if raise then t.SLimitBrake = false else t.SLimitBrake = was[2] end
-			end)
+		if raise then
+			for t in pairs(tunes) do
+				pcall(function()
+					saved[t] = saved[t] or { t.SpeedLimit, t.SLimitBrake, rawget(t, "HPLimit") }
+					local was, want = saved[t], math.max(bike.mph * 1.76, 0.1)
+					t.SpeedLimit = want
+					-- below the bike's own limit, its limiter brakes as normal
+					if want > was[1] then t.SLimitBrake = false else t.SLimitBrake = true end
+					if was[3] then t.HPLimit = math.min(was[3], bike.hp) end
+				end)
+			end
+		else
+			-- restore once, then never touch the bike again
+			for t, was in pairs(saved) do
+				pcall(function()
+					t.SpeedLimit, t.SLimitBrake = was[1], was[2]
+					if was[3] then t.HPLimit = was[3] end
+				end)
+				saved[t] = nil
+			end
 		end
 	end
 	-- quitting puts the limiter back
@@ -872,6 +887,13 @@ do
 		local seat = hum and hum.SeatPart
 		if not seat then
 			lastSeat, target, info.Text = nil, 0, "Not on a bike."
+			return
+		end
+		if not bike.on then
+			limits(false)
+			lastSeat, target = nil, 0
+			local v = seat.AssemblyLinearVelocity
+			info.Text = math.floor(Vector3.new(v.X, 0, v.Z).Magnitude / 1.76) .. " MPH  |  Boost off"
 			return
 		end
 		if seat ~= lastSeat then
@@ -911,7 +933,20 @@ do
 		-- 1.76 studs a second is about 1 mph on A-Chassis speedometers
 		info.Text = math.floor(total / 1.76) .. " MPH  |  Throttle " .. (gas and "on" or "off")
 			.. "  |  Gear " .. tostring(gear or "?")
-		if not (bike.on and gas) or speed < -2 then
+		-- never faster than the slider
+		local cap = bike.mph * 1.76
+		if total > cap + 1 then
+			for _, p in ipairs(parts) do
+				if p.Parent then
+					local v = p.AssemblyLinearVelocity
+					local k = cap / total
+					p.AssemblyLinearVelocity = Vector3.new(v.X * k, v.Y, v.Z * k)
+				end
+			end
+			target = 0
+			return
+		end
+		if not (bike.on and gas) or speed < -2 or bike.hp == 0 then
 			target = 0
 			return
 		end
