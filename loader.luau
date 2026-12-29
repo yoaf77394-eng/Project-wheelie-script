@@ -271,7 +271,7 @@ end
 -- backpack: follows the game's own "6/200" counter
 local filled, limit, lastSeen, bagSize = 0, 200, nil, nil
 local autoSell, selling = false, false
-local bike = { mph = 150, hp = 500, on = false }
+local bike = { mph = 150, hp = 500, on = false, angle = 45 }
 local stats = { active = false, played = 0, run = 0, minutes = 0, earned = 0 }
 local FISH_AT = Vector3.new(1799.23, 89.68, -1433.10)
 local SELL_AT = Vector3.new(698.05, 104.24, -570.50)
@@ -294,7 +294,7 @@ local function sync()
 end
 
 -- presses the game's Sell All; true only if the backpack count drops
-local function pressSell(onSold)
+local function pressSell()
 	local before = gameCount()
 	local o = pg:FindFirstChild("FishSell")
 	for _, name in ipairs({ "Stage", "Panel", "Summary", "secondary", "TextButton" }) do
@@ -371,9 +371,9 @@ local function pressSell(onSold)
 	}
 	if open then
 		table.insert(ways, function() tap(at.X + inset.X, at.Y + inset.Y) end)
-		table.insert(ways, function() touch(at.X + inset.X, at.Y + inset.Y) end)
+		if UIS.TouchEnabled then table.insert(ways, function() touch(at.X + inset.X, at.Y + inset.Y) end) end
 		table.insert(ways, function() tap(at.X, at.Y) end)
-		table.insert(ways, function() touch(at.X, at.Y) end)
+		if UIS.TouchEnabled then table.insert(ways, function() touch(at.X, at.Y) end) end
 	end
 	local done = false
 	-- try the method that last worked first, then the others
@@ -402,7 +402,6 @@ local function pressSell(onSold)
 		task.wait(0.1)
 	end
 	watch:Disconnect()
-	if done and onSold then onSold() end -- leave before closing the menu
 	if not done then
 		sellNote = (open and "" or "screen not seen, ") .. hits .. " presses reached Sell All"
 	end
@@ -411,19 +410,19 @@ local function pressSell(onSold)
 		return shown(o) and o.AbsolutePosition.Y + o.AbsoluteSize.Y / 2 + inset.Y < screen.Y
 	end
 	local x, y = screen.X * 0.521, screen.Y * 0.081 -- top middle
-	if stillOpen() then
-		tap(x, y)
-		task.wait(0.15)
-	end
-	if stillOpen() then
-		touch(x, y)
-		task.wait(0.15)
-	end
 	if stillOpen() and firesignal then
 		-- the game's own "tapped outside the panel" button
 		local outside = pg.FishSell:FindFirstChild("ClickOutside")
 		if outside then pcall(firesignal, outside.Activated) end
-		task.wait(0.15)
+		task.wait(0.4)
+	end
+	if stillOpen() then
+		tap(x, y)
+		task.wait(0.4)
+	end
+	if stillOpen() and UIS.TouchEnabled then
+		touch(x, y)
+		task.wait(0.4)
 	end
 	return done
 end
@@ -454,7 +453,7 @@ local function sellAll(once)
 				hum:MoveTo(SELL_AT)
 				task.wait(0.08)
 			end
-			if pressSell(function() char:PivotTo(home) end) then return true end
+			if pressSell() then return true end
 			if run ~= id then break end
 			task.wait(3)
 		end
@@ -474,7 +473,7 @@ local function saveConfig()
 	if not writefile then return end
 	local data = Http:JSONEncode({ cast = CFG.cast, rest = CFG.rest, lead = CFG.lead, holdRight = holdRight,
 		rod = rodIndex, keep = keep, limit = limit, bagSize = bagSize, autoSell = autoSell,
-		hook = hook, sellWay = sellWay, minutes = stats.minutes, mph = bike.mph, hp = bike.hp })
+		hook = hook, sellWay = sellWay, minutes = stats.minutes, mph = bike.mph, hp = bike.hp, angle = bike.angle, pick = bike.pick })
 	if data ~= lastSaved and pcall(writefile, FILE, data) then lastSaved = data end
 end
 pcall(function()
@@ -488,6 +487,8 @@ pcall(function()
 	sellWay = tonumber(d.sellWay) or 1
 	bike.mph = math.clamp(tonumber(d.mph) or bike.mph, 0, 300)
 	bike.hp = math.clamp(tonumber(d.hp) or bike.hp, 0, 1000)
+	bike.angle = math.clamp(tonumber(d.angle) or bike.angle, 0, 90)
+	if type(d.pick) == "table" and type(d.pick.id) == "string" then bike.pick = d.pick end
 	stats.minutes = math.clamp(tonumber(d.minutes) or 0, 0, 1440)
 	if type(d.hook) == "string" then hook = d.hook end
 	rodIndex = rods[d.rod] and d.rod or 1
@@ -775,13 +776,13 @@ end
 -- bike boost
 do
 	local panel = page("bike")
-	button(main, "Bike (Beta)", 8, 268, 324, function() show("bike") end)
+	button(main, "Bike (Beta)", 8, 268, 158, function() show("bike") end)
 	label(panel, "Bike boost\nHold the throttle to speed up.", 8, 6, 324, 36)
 
 	local drag
-	local function slider(name, y, key, top, unit)
-		local text = label(panel, "", 8, y, 324, 20)
-		local track = make("TextButton", panel, "", 20, y + 26, 300, 10)
+	local function slider(name, y, key, top, unit, parent)
+		local text = label(parent or panel, "", 8, y, 324, 20)
+		local track = make("TextButton", parent or panel, "", 20, y + 26, 300, 10)
 		track.BackgroundColor3, track.AutoButtonColor = hex(0x48484A), false
 		local fill = Instance.new("Frame", track)
 		fill.BackgroundColor3, fill.BorderSizePixel = hex(0x0A84FF), 0
@@ -811,6 +812,7 @@ do
 		knob.InputBegan:Connect(begin)
 		draw()
 	end
+	bike.slider = slider
 	slider("Top speed", 48, "mph", 300, "MPH")
 	slider("Power", 100, "hp", 1000, "HP")
 	table.insert(conns, UIS.InputChanged:Connect(function(input)
@@ -889,7 +891,7 @@ do
 			lastSeat, target, info.Text = nil, 0, "Not on a bike."
 			return
 		end
-		if not bike.on then
+		if not bike.on or bike.wheeling then
 			limits(false)
 			lastSeat, target = nil, 0
 			local v = seat.AssemblyLinearVelocity
@@ -970,6 +972,241 @@ do
 			w.AssemblyAngularVelocity = spin - right * (spin:Dot(right) + target / radius)
 		end
 	end))
+end
+
+-- auto wheelie
+do
+	local START = Vector3.new(4196.11, 103.57, -1428.19)
+	local FINISH = Vector3.new(8528.49, 101.04, -1440.56)
+	local panel = page("wheelie")
+	button(main, "Auto Wheelie", 174, 268, 158, function() show("wheelie") end)
+	label(panel, "Auto Wheelie", 8, 6, 324, 22)
+	bike.slider("Wheelie angle", 34, "angle", 90, "degrees", panel)
+	local info = label(panel, bike.pick and "Ready." or "Choose a bike first.", 8, 84, 324, 48, 0x98989F)
+	local current, throttle = 0, false
+
+	local function character()
+		local char = Players.LocalPlayer.Character
+		return char, char and char:FindFirstChildOfClass("Humanoid")
+	end
+	local function gas(on)
+		if on == throttle then return end
+		throttle = on
+		pcall(function() VIM:SendKeyEvent(on, Enum.KeyCode.W, false, game) end)
+		local o = pg:FindFirstChild("A-Chassis Interface")
+		for _, name in ipairs({ "Mobile", "Tap", "Throttle" }) do o = o and o:FindFirstChild(name) end
+		if o and UIS.TouchEnabled then
+			local at = o.AbsolutePosition + o.AbsoluteSize / 2 + game:GetService("GuiService"):GetGuiInset()
+			pcall(function() VIM:SendTouchEvent(4, on and 0 or 2, at.X, at.Y) end)
+		end
+	end
+	local function halt(msg)
+		current = current + 1
+		bike.wheeling = false
+		gas(false)
+		info.Text = msg or "Stopped."
+	end
+
+	-- the game's spawner lists the bikes you own as Card_<id>
+	local function dig(...)
+		local o = pg:FindFirstChild("VehicleSpawner")
+		for _, name in ipairs({ "Interface", ... }) do o = o and o:FindFirstChild(name) end
+		return o
+	end
+	local function owned()
+		local list, listed = {}, {}
+		local scroll = dig("SpawnerPanelRoot", "SpawnerPanel", "Scroll")
+		for _, card in ipairs(scroll and scroll:GetChildren() or {}) do
+			local id = card.Name:match("^Card_(.+)$")
+			local text = id and card:FindFirstChild("TextLabel")
+			-- go by the name on the card: copies of a bike can have different ids
+			local name = id and (text and text.Text or id)
+			if name and not listed[name] then
+				listed[name] = true
+				table.insert(list, { id = id, name = name })
+			end
+		end
+		return list
+	end
+
+	local garage = page("bikes")
+	label(garage, "Choose your bike (no repeats)", 8, 6, 324, 22)
+	local rows = Instance.new("ScrollingFrame", garage)
+	rows.Position, rows.Size = UDim2.fromOffset(8, 34), UDim2.fromOffset(324, 216)
+	rows.BackgroundTransparency, rows.BorderSizePixel, rows.ScrollBarThickness = 1, 0, 4
+	button(garage, "Back", 8, 258, 324, function() show("wheelie") end, 0x0A84FF)
+
+	local choose
+	local function caption() return bike.pick and "Bike: " .. bike.pick.name or "Choose bike" end
+	choose = button(panel, caption(), 8, 140, 324, function()
+		show("bikes")
+		local list = owned()
+		local opener = dig("SpawnerWrap", "SpawnerButton")
+		if #list == 0 and opener and firesignal then
+			-- the cards only exist once the spawner has been opened
+			pcall(firesignal, opener.Activated)
+			task.wait(1)
+			list = owned()
+			pcall(firesignal, opener.Activated)
+		end
+		rows:ClearAllChildren()
+		rows.CanvasSize = UDim2.fromOffset(0, #list * 36)
+		if #list == 0 then label(rows, "Open the game's Spawn menu once, then come back.", 0, 0, 316, 40) end
+		for i, item in ipairs(list) do
+			button(rows, item.name, 0, (i - 1) * 36, 316, function()
+				bike.pick = item
+				choose.Text = caption()
+				info.Text = "Ready."
+				show("wheelie")
+			end)
+		end
+	end)
+
+	local function spawnBike()
+		game:GetService("ReplicatedStorage").Remotes.Dealership.SpawnBike:FireServer(bike.pick.id, 1)
+	end
+	local function dismount()
+		local _, hum = character()
+		local seat = hum and hum.SeatPart
+		if not seat then return true end
+		hum.Sit, hum.Jump = false, true
+		task.wait(0.6)
+		local weld = seat:FindFirstChild("SeatWeld")
+		if weld then weld:Destroy() end
+		task.wait(0.4)
+		return hum.SeatPart == nil
+	end
+	-- your bike is named like "Skarp Fang MX [yourname]"
+	local function myseat()
+		local tag = "[" .. Players.LocalPlayer.Name .. "]"
+		for _, model in ipairs(workspace:GetChildren()) do
+			if model.Name:find(tag, 1, true) then
+				local seat = model:FindFirstChild("DriveSeat", true)
+				if seat and (seat.Position - START).Magnitude < 120 then return seat, model end
+			end
+		end
+	end
+	local function mount(id)
+		local untilTime = os.clock() + 12
+		local found = nil
+		while id == current and os.clock() < untilTime do
+			local char, hum = character()
+			if hum and hum.SeatPart then return hum.SeatPart end
+			local seat, model = myseat()
+			if seat and hum then
+				found = found or os.clock()
+				-- give the game a moment to seat you by itself
+				if os.clock() - found > 1.5 then
+					char:PivotTo(seat.CFrame + Vector3.new(0, 2, 0))
+					task.wait(0.4)
+					if not hum.SeatPart and fireproximityprompt then
+						for _, p in ipairs(model:GetDescendants()) do
+							if p:IsA("ProximityPrompt") then pcall(fireproximityprompt, p) end
+						end
+					end
+					task.wait(0.4)
+					if not hum.SeatPart then seat:Sit(hum) end
+				end
+			end
+			task.wait(0.5)
+		end
+	end
+
+	local function ride(seat, id)
+		local _, hum = character()
+		local model = seat
+		while model.Parent and model.Parent ~= workspace and model.Parent:IsA("Model") do model = model.Parent end
+		local parts, seen = {}, {}
+		for _, p in ipairs(model:GetDescendants()) do
+			local root = p:IsA("BasePart") and p.AssemblyRootPart
+			if root and not seen[root] and not root.Anchored then
+				seen[root] = true
+				table.insert(parts, root)
+			end
+		end
+		-- stay just under the bike's own limit
+		local cruise = 60
+		local tune = model:FindFirstChild("A-Chassis Tune", true)
+		if tune then
+			pcall(function() cruise = require(tune).SpeedLimit * 0.9 end)
+		end
+		local unit = ((FINISH - START) * Vector3.new(1, 0, 1)).Unit
+		local length = (FINISH - START):Dot(unit)
+		local speed, angle, stuck = 0, 0, 0
+		gas(true)
+		while id == current and hum.SeatPart == seat do
+			local _, dt = RunService.Stepped:Wait()
+			if id ~= current then break end
+			local pos = seat.Position
+			local along = (pos - START):Dot(unit)
+			if along >= length - 40 then return true end
+			-- steer back onto the straight line between the two points
+			local aim = (START + unit * (along + 40) - pos) * Vector3.new(1, 0, 1)
+			local ahead = aim.Unit
+			speed = math.min(cruise, speed + 25 * dt)
+			if speed > 15 then angle = math.min(bike.angle, angle + 25 * dt) end
+			for _, p in ipairs(parts) do
+				local v = p.AssemblyLinearVelocity
+				p.AssemblyLinearVelocity = Vector3.new(ahead.X * speed, v.Y, ahead.Z * speed)
+			end
+			local want = CFrame.lookAt(Vector3.zero, ahead) * CFrame.Angles(math.rad(angle), 0, 0)
+			local axis, turn = (want * seat.CFrame.Rotation:Inverse()):ToAxisAngle()
+			if turn > math.pi then turn = turn - 2 * math.pi end
+			seat.AssemblyRootPart.AssemblyAngularVelocity = axis * turn * 6
+			info.Text = "Wheelie " .. math.floor(angle) .. " degrees, " .. math.floor(length - along) .. " studs left"
+			stuck = seat.AssemblyLinearVelocity.Magnitude < 5 and stuck + dt or 0
+			if stuck > 4 or pos.Y < START.Y - 40 then return false end
+		end
+		return false
+	end
+
+	local function begin(loop)
+		if not bike.pick then
+			info.Text = "Choose a bike first."
+			return
+		end
+		halt()
+		stop("Auto wheelie running")
+		local id = current
+		bike.wheeling = true
+		task.spawn(function()
+			local ok, err = pcall(function()
+				repeat
+					info.Text = "Getting off the bike"
+					if not dismount() then return halt("Could not get off the bike.") end
+					local char = character()
+					if id ~= current or not char then return end
+					char:PivotTo(CFrame.lookAt(START, Vector3.new(FINISH.X, START.Y, FINISH.Z)))
+					task.wait(1.5)
+					info.Text = "Spawning your bike"
+					spawnBike()
+					local seat = mount(id)
+					if id ~= current then return end
+					if not seat then return halt(myseat() and "Bike spawned but could not sit." or "Bike did not spawn.") end
+					task.wait(1)
+					local arrived = ride(seat, id)
+					gas(false)
+					if id ~= current then return end
+					info.Text = arrived and "Reached the end." or "Run stopped early."
+					task.wait(1)
+				until not loop
+				if dismount() and id == current then
+					local char = character()
+					char:PivotTo(CFrame.new(START))
+					halt("Done.")
+				end
+			end)
+			if not ok then
+				warn("DKs wheelie: " .. tostring(err))
+				halt("Error, see /console")
+			end
+		end)
+	end
+	button(panel, "Start", 8, 184, 104, function() begin(true) end, 0x0A84FF)
+	button(panel, "Single", 118, 184, 104, function() begin(false) end)
+	button(panel, "Stop", 228, 184, 104, function() halt() end, 0xFF453A)
+	button(panel, "Done", 8, 258, 324, function() show("main") end, 0x0A84FF)
+	table.insert(conns, { Disconnect = function() halt() end })
 end
 
 -- settings
@@ -1059,8 +1296,7 @@ show("main")
 table.insert(conns, UIS.InputBegan:Connect(function(input)
 	if UIS:GetFocusedTextBox() then return end
 	local k = input.KeyCode
-	if k == Enum.KeyCode.LeftControl or k == Enum.KeyCode.RightControl then minimise()
-	elseif k == Enum.KeyCode.F6 then start(true)
+	if k == Enum.KeyCode.F6 then start(true)
 	elseif k == Enum.KeyCode.F7 then start(false)
 	elseif k == Enum.KeyCode.F8 then stop()
 	elseif k == Enum.KeyCode.F9 then reverse()
