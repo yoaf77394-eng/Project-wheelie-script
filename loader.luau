@@ -510,7 +510,7 @@ local function start(auto)
 	stop("Starting in 3s: aim at water")
 	stats.active, stats.run = true, 0
 	local char = body()
-	if auto and char then char:PivotTo(CFrame.new(FISH_AT) * char:GetPivot().Rotation) end
+	if char then char:PivotTo(CFrame.new(FISH_AT) * char:GetPivot().Rotation) end
 	local id = run
 	task.spawn(function()
 		task.wait(3)
