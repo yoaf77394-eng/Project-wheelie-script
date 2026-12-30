@@ -977,7 +977,7 @@ end
 -- auto wheelie
 do
 	local START = Vector3.new(4196.11, 103.57, -1428.19)
-	local FINISH = Vector3.new(8528.49, 101.04, -1440.56)
+	local FINISH = Vector3.new(8512.53, 101.04, -1428.50)
 	local panel = page("wheelie")
 	button(main, "Auto Wheelie", 174, 268, 158, function() show("wheelie") end)
 	label(panel, "Auto Wheelie", 8, 6, 324, 22)
